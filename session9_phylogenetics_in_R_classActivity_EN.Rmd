@@ -1,0 +1,732 @@
+---
+title: "Session 9: Alignments and phylogenetic trees in R"
+author: "Dr. Santiago Sandoval M"
+date: "`r Sys.Date()`"
+output:
+  html_document:
+    toc: true
+    toc_depth: 3
+    number_sections: true
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(
+  echo = TRUE,
+  warning = FALSE,
+  message = FALSE
+)
+```
+
+# Practice objective
+
+In this session, we will build and interpret phylogenetic trees using viral sequences in FASTA format.
+
+We will work with a set of reference coronaviruses.
+
+The general workflow will be:
+
+```text
+FASTA → exploration with seqinr → alignment with msa → distances with ape → phylogenetic tree → interpretation
+```
+
+By the end of this practice, you will be able to:
+
+- Read FASTA sequences in R using `seqinr`.
+- Replace long identifiers with interpretable names.
+- Perform pairwise alignments.
+- Perform multiple sequence alignments.
+- Build a simple phylogenetic tree with Neighbor Joining.
+- Save and read trees in Newick format.
+- Read external trees downloaded from NCBI Virus.
+- Understand what `phangorn` contributes to more advanced phylogenetic analyses.
+
+# 1. Required packages
+
+We will use four packages:
+
+- `seqinr`: read and explore FASTA sequences.
+- `msa`: perform multiple sequence alignments.
+- `ape`: calculate distances, build trees, and visualize them.
+
+
+# Install base packages
+```{r install-packages, eval=FALSE}
+# Run directly in the Console
+install.packages(c("seqinr", "ape"))
+```
+
+# Install MSA
+```{r, eval=FALSE}
+if (!requireNamespace("BiocManager", quietly = TRUE)) {
+  install.packages("BiocManager")
+}
+BiocManager::install("msa")
+```
+
+We load the packages:
+
+```{r load-packages}
+library(seqinr)
+library(msa)
+library(ape)
+
+```
+# 2. Input FASTA file
+
+The FASTA file must be in the same folder as this `.Rmd` file.
+
+Change the name only if your file has a different name.
+
+```{r input-file}
+fasta_file <- "practice_sars_relatives.fasta"
+```
+
+# 3. Read FASTA sequences with seqinr
+
+We use `read.fasta()` to read the file.
+
+```{r read-fasta}
+sequences <- read.fasta(
+  file = fasta_file,
+  seqtype = "DNA",
+  as.string = FALSE,
+  forceDNAtolower = FALSE
+)
+
+#sequences
+```
+
+How many sequences do we have?
+
+```{r count-seqs}
+length(sequences)
+```
+
+What are the original names?
+
+```{r original-names}
+names(sequences)
+```
+
+# 4. Check sequence lengths
+
+Before aligning, it is useful to check whether the sequences have similar lengths.
+
+```{r sequence-lengths}
+sequence_lengths <- sapply(sequences, length)
+
+data.frame(
+  original_id = names(sequences),
+  length_nt = sequence_lengths
+)
+```
+
+Questions:
+
+- Do all sequences have similar lengths?
+
+In general, they are quite similar. These lengths are  characteristic of complete coronavirus genomes. While there is a difference of about 3,700 nucleotides between 
+the longest and shortest, these are considered relatively uniform.
+
+- What could it mean if one sequence is much shorter?
+
+The shorter sequence may represent an unfinished genome read, a partial database entry, or an assembly lacking portions at the 5′ or 3′ ends.
+The organism could have undergone a major deletion event over the course of its evolution, resulting in a reduced genome size compared to others.
+It may belong to a related but separate sub-genus or species that naturally has a more compact genome structure.
+
+- Could this affect the alignment?
+
+Yes, the alignment could be affected. When aligning a shorter sequence with longer ones, the algorithm is forced to insert large gaps (-) into the shorter sequence to maintain alignment.
+
+# 5. Replace identifiers with interpretable names
+
+SARS_CoV_2_Wuhan (NC_045512.2)  
+Coronavirus responsible for the COVID-19 pandemic.  
+It belongs to the betacoronavirus group (Sarbecovirus) and has a zoonotic origin.
+
+SARS_CoV_Tor2 (NC_004718.3)  
+Virus that caused the SARS outbreak in 2002–2003.  
+It is also a Sarbecovirus, evolutionarily close to SARS-CoV-2.
+
+Bat_CoV_RaTG13 (MN996532.2)  
+Bat coronavirus with high genomic similarity to SARS-CoV-2.  
+Important for studying the possible evolutionary origin of the virus.
+
+Pangolin_CoV_GD (MT121216.1)  
+Coronavirus isolated from pangolins.  
+It shares similarity with SARS-CoV-2 in some regions, especially in the Spike protein.
+
+MERS_CoV (NC_019843.3)  
+Virus that causes Middle East respiratory syndrome (MERS).  
+It belongs to the Merbecoviruses, which are more distant from SARS-CoV-2.
+
+HCoV_OC43 (NC_006213.1)  
+Seasonal human coronavirus that causes common colds.  
+It is a betacoronavirus (Embecovirus).
+
+HCoV_HKU1 (NC_006577.2)  
+Another seasonal human coronavirus.  
+It is related to OC43 within the Embecoviruses.
+
+Bovine_CoV (NC_003045.1)  
+Coronavirus that infects cattle.  
+It is evolutionarily close to HCoV-OC43, suggesting possible historical zoonotic events.
+
+HCoV_NL63 (NC_005831.2)  
+Human coronavirus associated with mild respiratory infections.  
+It belongs to the alphacoronaviruses.
+
+HCoV_229E (NC_002645.1)  
+Another seasonal human coronavirus.  
+It is also an alphacoronavirus, close to NL63.
+
+```{r}
+name_map <- c(
+  "NC_045512.2" = "SARS_CoV_2_Wuhan",
+  "NC_004718.3" = "SARS_CoV_Tor2",
+  "MN996532.2" = "Bat_CoV_RaTG13",
+  "MT121216.1" = "Pangolin_CoV_GD",
+  "NC_019843.3" = "MERS_CoV",
+  "NC_006213.1" = "HCoV_OC43",
+  "NC_006577.2" = "HCoV_HKU1",
+  "NC_003045.1" = "Bovine_CoV",
+  "NC_005831.2" = "HCoV_NL63",
+  "NC_002645.1" = "HCoV_229E"
+)
+
+# The original names should be accession numbers.
+original_names <- names(sequences)
+
+# Assign interpretable names using the map.
+new_names <- name_map[original_names]
+
+# Check whether any sequence could not be renamed.
+if (any(is.na(new_names))) {
+  warning(
+    "Some sequences could not be renamed: ",
+    paste(original_names[is.na(new_names)], collapse = ", ")
+  )
+}
+
+# Rename only if all sequences were found in the map.
+names(sequences) <- new_names
+
+# Check final names.
+names(sequences)
+```
+
+# 6. Save a temporary FASTA file with interpretable names
+
+The `msa` package can read a FASTA file directly.
+
+Because we already renamed the sequences with `seqinr`, we will save a new temporary FASTA file with clean names.
+
+```{r write-renamed-fasta}
+renamed_fasta_file <- "coronavirus_references_renamed.fasta"
+
+write.fasta(
+  sequences = sequences,
+  names = names(sequences),
+  file.out = renamed_fasta_file
+)
+
+renamed_fasta_file
+```
+
+The workflow is now:
+
+```text
+seqinr reads FASTA → seqinr renames sequences → seqinr writes clean FASTA → msa reads clean FASTA
+```
+
+# 7. Pairwise alignment
+
+First, we compare two relatively close coronaviruses:
+
+- SARS-CoV-2 Wuhan
+- Bat coronavirus RaTG13
+
+# Create a FASTA file only with the two sequences we will compare
+```{r create-pair-fasta-close}
+close_pair <- sequences[c("SARS_CoV_2_Wuhan", "Bat_CoV_RaTG13")]
+
+close_pair_file <- "pair_SARS2_RaTG13.fasta"
+
+write.fasta(
+  sequences = close_pair,
+  names = names(close_pair),
+  
+  file.out = close_pair_file
+)
+```
+
+We perform the pairwise alignment using `msa`.
+
+Strictly speaking, `msa()` performs multiple sequence alignment, but if we provide only two sequences, it works as a pairwise alignment.
+
+```{r pairwise-close}
+
+
+
+close_pair_alignment <- msa(
+  close_pair_file,
+  method = "ClustalOmega",
+  type = "dna"
+)
+
+close_pair_alignment
+```
+
+# Review of results
+```{r}
+
+
+# Function that summarizes a pairwise alignment
+summarize_pairwise_alignment <- function(pair_alignment){
+  
+  # Convert the alignment to a character matrix
+  pair_matrix <- as.matrix(pair_alignment)
+  
+  # Check dimensions
+  dim(pair_matrix)
+  
+  # Extract the two aligned sequences
+  seq1_aln <- pair_matrix[1, ]
+  seq2_aln <- pair_matrix[2, ]
+  
+  # Alignment length
+  alignment_length <- length(seq1_aln)
+  
+  # Comparable positions: no gaps in either sequence
+  comparable_positions <- seq1_aln != "-" & seq2_aln != "-"
+  
+  # Identical positions
+  identical_positions <- comparable_positions & seq1_aln == seq2_aln
+  
+  # Different positions, excluding gaps
+  mismatch_positions <- comparable_positions & seq1_aln != seq2_aln
+  
+  # Positions with at least one gap
+  gap_positions <- seq1_aln == "-" | seq2_aln == "-"
+  
+  # Numerical summary
+  alignment_report <- data.frame(
+    alignment_length = alignment_length,
+    comparable_positions = sum(comparable_positions),
+    identical_positions = sum(identical_positions),
+    mismatches = sum(mismatch_positions),
+    gap_positions = sum(gap_positions),
+    percent_identity = round(100 * sum(identical_positions) / sum(comparable_positions), 2),
+    percent_gaps = round(100 * sum(gap_positions) / alignment_length, 2)
+  )
+  return(alignment_report)
+}
+
+alignment_report <- summarize_pairwise_alignment(close_pair_alignment)
+alignment_report
+```
+
+
+Questions:
+
+- Do the sequences seem similar?
+Yes, they are similar. The most telling metric is the percent_identity, which is 96.2%.
+
+- Do you see many gaps?
+No, there are few gaps. The table shows only 48 gap_positions, which is a small number.
+
+# 8. Pairwise alignment with more distant sequences
+
+Now we compare SARS-CoV-2 with HCoV-229E, a human alphacoronavirus.
+
+```{r create-pair-fasta-distant}
+distant_pair <- sequences[c("SARS_CoV_2_Wuhan", "HCoV_229E")]
+
+distant_pair_file <- "pair_SARS2_229E.fasta"
+
+write.fasta(
+  sequences = distant_pair,
+  names = names(distant_pair),
+  file.out = distant_pair_file
+)
+```
+
+```{r pairwise-distant}
+distant_pair_alignment <- msa(
+  distant_pair_file,
+  method = "ClustalOmega",
+  type = "dna"
+)
+
+summarize_pairwise_alignment(distant_pair_alignment)
+```
+
+Questions:
+
+- Are there more gaps?
+Yes, there are more gaps and the percent increased too.
+- Why are more distant sequences harder to align?
+Distantly related sequences differ not only in individual nucleotides but also through insertions and deletions of entire DNA segments. These require the alignment algorithm to introduce gaps.
+
+# 9. Multiple sequence alignment of all sequences
+
+Now we align the 10 sequences. Run this chunk and take a 15-minute break.
+
+```{r multiple-alignment}
+alignment <- msa(
+  renamed_fasta_file,
+  method = "ClustalOmega",
+  type = "dna"
+)
+
+alignment
+```
+
+
+```{r}
+# Function to summarize the alignment:
+summarize_multiple_alignment <- function(alignment, plot = TRUE) {
+  
+  aln_matrix <- as.matrix(alignment)
+  
+  # Reassign the names
+  rownames(aln_matrix) <- names(sequences)
+  
+  n_sequences <- nrow(aln_matrix)
+  alignment_length <- ncol(aln_matrix)
+  
+  # If the matrix has no sequence names, create generic names
+  sequence_names <- rownames(aln_matrix)
+  
+  if (is.null(sequence_names)) {
+    sequence_names <- paste0("Sequence_", seq_len(n_sequences))
+  }
+  
+  # Gaps per sequence
+  gap_matrix <- aln_matrix == "-"
+  gaps_per_sequence <- rowSums(gap_matrix)
+  percent_gaps_per_sequence <- round(100 * gaps_per_sequence / alignment_length, 2)
+  
+  # Valid bases per sequence
+  valid_base_matrix <- aln_matrix %in% c("A", "T", "G", "C", "a", "t", "g", "c")
+  valid_base_matrix <- matrix(
+    valid_base_matrix,
+    nrow = n_sequences,
+    ncol = alignment_length
+  )
+  
+  valid_bases_per_sequence <- rowSums(valid_base_matrix)
+  
+  sequence_summary <- data.frame(
+    sequence_name = sequence_names,
+    alignment_length = rep(alignment_length, n_sequences),
+    valid_bases = valid_bases_per_sequence,
+    gaps = gaps_per_sequence,
+    percent_gaps = percent_gaps_per_sequence
+  )
+  
+  # Column conservation
+  column_conservation <- apply(aln_matrix, 2, function(col) {
+    col_no_gaps <- col[col != "-"]
+    
+    if (length(col_no_gaps) == 0) {
+      return(NA)
+    }
+    
+    base_counts <- table(col_no_gaps)
+    max(base_counts) / length(col_no_gaps)
+  })
+  
+  percent_column_conservation <- round(100 * column_conservation, 2)
+  
+  fully_conserved <- percent_column_conservation == 100
+  variable_columns <- percent_column_conservation < 100
+  
+  columns_with_gaps <- apply(aln_matrix, 2, function(col) {
+    any(col == "-")
+  })
+  
+  variable_no_gap <- variable_columns & !columns_with_gaps
+  
+  summary_table <- data.frame(
+    n_sequences = n_sequences,
+    alignment_length = alignment_length,
+    fully_conserved_columns = sum(fully_conserved, na.rm = TRUE),
+    variable_columns = sum(variable_columns, na.rm = TRUE),
+    columns_with_gaps = sum(columns_with_gaps, na.rm = TRUE),
+    variable_columns_without_gaps = sum(variable_no_gap, na.rm = TRUE),
+    mean_column_conservation_percent = round(mean(percent_column_conservation, na.rm = TRUE), 2),
+    median_column_conservation_percent = round(median(percent_column_conservation, na.rm = TRUE), 2)
+  )
+  
+  if (plot) {
+    barplot(
+      percent_gaps_per_sequence,
+      names.arg = sequence_names,
+      las = 2,
+      main = "Percentage of gaps per sequence",
+      ylab = "% gaps"
+    )
+    
+    hist(
+      percent_column_conservation,
+      breaks = 20,
+      main = "Distribution of column conservation",
+      xlab = "% conservation per column"
+    )
+    
+    barplot(
+      c(
+        Conserved = sum(fully_conserved, na.rm = TRUE),
+        Variable = sum(variable_columns, na.rm = TRUE),
+        With_gaps = sum(columns_with_gaps, na.rm = TRUE)
+      ),
+      main = "Summary of alignment columns",
+      ylab = "Number of columns"
+    )
+  }
+  
+  return(list(
+    summary = summary_table,
+    sequence_summary = sequence_summary,
+    column_conservation = percent_column_conservation
+  ))
+}
+```
+
+
+# Using the MSA summary function
+```{r}
+# Use the function we created to inspect the result of our alignment:
+multiple_report <- summarize_multiple_alignment(alignment)
+
+multiple_report$summary
+multiple_report$sequence_summary
+```
+
+
+Note:
+
+A whole-genome alignment can be long. We do not need to inspect every position. The important point is to understand that each alignment column attempts to represent homologous positions.
+
+# 10. Convert the alignment to DNAbin
+
+`msa` produces an alignment object.
+
+To calculate distances and build trees with `ape`, we need to convert that alignment into a compatible object.
+
+We will use `msaConvert()` to obtain a `seqinr::alignment` object, and then `as.DNAbin()` to convert it to the format used by `ape`.
+
+```{r convert-to-dnabin}
+alignment_seqinr <- msaConvert(
+  alignment,
+  type = "seqinr::alignment"
+)
+
+alignment_dnabin <- as.DNAbin(alignment_seqinr)
+
+# Reassign interpretable names
+rownames(alignment_dnabin) <- names(sequences)
+
+# Verify names
+#rownames(alignment_dnabin)
+
+alignment_dnabin
+```
+
+What is `DNAbin`?
+
+`DNAbin` is an `ape` data structure for representing DNA sequences compactly. It is not another algorithm. It is only the format that `ape` uses to calculate distances and build trees.
+
+# 11. Calculate the distance matrix
+
+From the alignment, we calculate distances between sequences.
+
+First, we use raw distance:
+
+```{r raw-distance}
+raw_distance <- dist.dna(
+  alignment_dnabin,
+  model = "raw",
+  pairwise.deletion = TRUE
+)
+
+raw_distance
+```
+
+Raw distance represents the proportion of different positions between two sequences.
+
+We can also use a corrected distance, for example Jukes-Cantor.
+
+
+```{r jc69-distance}
+# Correction for the probabilities of observing a change, assuming that the probability of change is equal among the 4 bases
+jc69_distance <- dist.dna(
+  alignment_dnabin,
+  model = "JC69",
+  pairwise.deletion = TRUE
+)
+
+jc69_distance
+```
+
+Questions:
+
+- Which pairs have small distances?
+
+HCoV_HKU1 – HCoV_NL63 (~0.039) 
+Bovine_CoV – HCoV_229E (~0.035)
+Bovine_CoV – Pangolin_CoV_GD (~0.34) 
+HCoV_OC43 – SARS_CoV_2_Wuhan (~0.71) 
+
+- Which pairs have large distances?
+
+Bat_CoV_RaTG13 – HCoV_OC43 / MERS_CoV / HKU1 / NL63
+Pangolin_CoV_GD – others like HCoV_OC43 / MERS_CoV 
+Bat_CoV_RaTG13 – Pangolin_CoV_GD 
+
+- Does this match the biological expectation?
+
+The results mostly match biological expectations: closely related human coronaviruses group together, while bat viruses like RaTG13 are more distant.
+
+# 12. Build a tree with Neighbor Joining
+
+Neighbor Joining builds a tree from a distance matrix.
+
+```{r nj-tree}
+nj_tree <- nj(jc69_distance)
+
+nj_tree
+```
+
+We visualize the tree:
+
+```{r plot-nj-tree}
+plot(
+  nj_tree,
+  main = "Coronavirus phylogenetic tree - Neighbor Joining",
+  cex = 0.8
+)
+axisPhylo()
+```
+
+# 13. Change visualization styles
+
+The same tree can be visualized in several ways.
+
+```{r plot-unrooted}
+plot(
+  nj_tree,
+  type = "unrooted",
+  main = "Unrooted tree",
+  cex = 0.8
+)
+```
+
+```{r plot-fan}
+plot(
+  nj_tree,
+  type = "fan",
+  main = "Fan tree",
+  cex = 0.8
+)
+```
+
+Questions:
+
+- Does the biological information change if the visualization changes?
+- What changes?
+- What does not change?
+
+# 14. Save the tree in Newick format
+
+Newick is a text format used to save phylogenetic trees.
+
+```{r save-tree}
+write.tree(
+  nj_tree,
+  file = "coronavirus_tree_from_R.nwk"
+)
+```
+
+
+
+# EXTRAS
+# 15. Read an external tree downloaded from NCBI Virus
+
+In addition to building trees in R, we can read external trees.
+
+In this practice, the external tree will be produced in **NCBI Virus** and downloaded from there.
+
+## General steps
+
+1. Go to NCBI Virus.
+2. Search for or load the accession numbers from the dataset.
+3. Select the sequences.
+4. Use the available analysis or phylogenetic tree option.
+5. Download the tree in Newick format if available.
+6. Save the file in the same folder as this `.Rmd` file.
+
+For this practice, we will assume that the file is called:
+
+```text
+ncbi_virus_tree.nwk
+```
+
+```{r external-tree-file}
+external_tree_file <- "ncbi_virus_tree.nwk"
+
+file.exists(external_tree_file)
+```
+
+We read the external tree only if the file exists.
+
+```{r read-external-tree}
+if (file.exists(external_tree_file)) {
+  ncbi_tree <- read.tree(external_tree_file)
+  ncbi_tree
+} else {
+  message("The file ncbi_virus_tree.nwk does not exist in this folder yet.")
+}
+```
+
+We visualize the external tree if it was loaded.
+
+```{r plot-external-tree}
+if (exists("ncbi_tree")) {
+  plot(
+    ncbi_tree,
+    main = "External tree downloaded from NCBI Virus",
+    cex = 0.8
+  )
+  axisPhylo()
+}
+```
+
+
+# 16. Closing
+
+In this practice, you learned the basic workflow:
+
+```text
+FASTA → seqinr → msa → ape
+```
+
+But more importantly:
+
+```text
+sequences → alignment → distances or site patterns → tree → biological interpretation
+```
+
+Key message:
+
+A phylogenetic tree is not an absolute truth.  
+It is a hypothesis built from data, assumptions, and methods.
+
+To interpret a tree correctly, we should always ask:
+
+- Which sequences were used?
+- How were they aligned?
+- Which method built the tree?
+- Which evolutionary model was used?
+- How robust are the groupings?
